@@ -1,6 +1,6 @@
 {
   "name": "@farryq/repoguard",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "1-command zero-dependency full-stack repository security, DevSecOps & FinOps auditor — auto-detects Docker, Terraform, K8s, GitHub Actions, package.json, .env, SQL, JWT, CORS, SSRF & logs with a 0-100 score and SARIF 2.1.0.",
   "type": "module",
   "license": "MIT",

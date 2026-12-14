@@ -83,6 +83,24 @@ export function auditFileContent(content: string, fileLabel: string): Finding[] 
     }
   }
 
+  // 5b. .gitignore hygiene (-> @farryq/gitguard)
+  if (base === ".gitignore" && !/^\.env/m.test(content)) {
+    findings.push({ file: fileLabel, line: 1, rule: "RG020-GITIGNORE-MISSING-ENV", category: "Git Hygiene", deepDiveCli: "@farryq/gitguard", severity: "high", message: ".gitignore does not ignore .env secret files.", fix: "Add .env and .env.* to .gitignore." });
+  }
+
+  // 5c. Redis config (-> @farryq/redisguard)
+  if (base.includes("redis") && base.endsWith(".conf") && (/^protected-mode\s+no\b/im.test(content) || /^bind\s+.*0\.0\.0\.0\b/im.test(content))) {
+    findings.push({ file: fileLabel, line: 1, rule: "RG018-REDIS-UNPROTECTED", category: "Redis", deepDiveCli: "@farryq/redisguard", severity: "critical", message: "Redis config disables protected-mode or binds to 0.0.0.0.", fix: "Enable protected-mode yes and bind strictly to private interfaces." });
+  }
+
+  // 5d. CORS wildcard + credentials (-> @farryq/corslint)
+  if (
+    (/Access-Control-Allow-Origin['":\s=]+['"]?\*['"]?/i.test(content) || /\borigin\s*:\s*(?:['"]\*['"]|true\b)/.test(content)) &&
+    (/Access-Control-Allow-Credentials['":\s=]+['"]?true['"]?/i.test(content) || /\b(?:credentials|allow_credentials)\s*[:=]\s*true\b/i.test(content))
+  ) {
+    findings.push({ file: fileLabel, line: 1, rule: "RG015-CORS-WILDCARD-CREDENTIALS", category: "CORS/Headers", deepDiveCli: "@farryq/corslint", severity: "critical", message: "Wildcard CORS origin combined with credentials: true exposes authenticated endpoints.", fix: "Use an explicit allowlist of trusted origins when credentials are enabled." });
+  }
+
   // 6. Source-code AppSec checks (Secrets, TLS, JWT, SQLi, SSRF, Logs, CORS)
   lines.forEach((raw, idx) => {
     const lineNo = idx + 1;
@@ -106,6 +124,15 @@ export function auditFileContent(content: string, fileLabel: string): Finding[] 
     }
     if (/\b(?:console\.log|logger\.\w+)\s*\([^)]*(?:process\.env|req\.headers\.authorization|\bpassword\b)/i.test(raw)) {
       findings.push({ file: fileLabel, line: lineNo, rule: "RG014-SENSITIVE-LOG-LEAK", category: "Logging", deepDiveCli: "@farryq/logscrub", severity: "high", message: "Log statement may leak secrets, Authorization headers, or passwords.", fix: "Redact sensitive fields before logging." });
+    }
+    if (/\(\s*(?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)[+*]/.test(raw) && /\/[^/\n]+\/|RegExp|re\.compile/.test(raw)) {
+      findings.push({ file: fileLabel, line: lineNo, rule: "RG016-REDOS-NESTED-QUANTIFIER", category: "ReDoS", deepDiveCli: "@farryq/regexguard", severity: "critical", message: "Regex contains nested quantifiers capable of exponential ReDoS backtracking.", fix: "Flatten nested quantifiers into linear character classes." });
+    }
+    if (/(?:cron|schedule)\s*:\s*['"](?:\*\s+\*\s+\*\s+\*\s+\*|0\s+0\s+31\s+2\s+\*)['"]/.test(raw)) {
+      findings.push({ file: fileLabel, line: lineNo, rule: "RG017-CRON-STORM-OR-IMPOSSIBLE", category: "Cron", deepDiveCli: "@farryq/cronguard", severity: "high", message: "Dangerous every-minute cron storm (* * * * *) or impossible date (Feb 31).", fix: "Use a valid, jittered schedule interval." });
+    }
+    if (/\.(?:tsx|jsx|html|htm|vue)$/i.test(base) && /<img\b[^>]*>/i.test(raw) && !/\balt\s*=/i.test(raw)) {
+      findings.push({ file: fileLabel, line: lineNo, rule: "RG019-A11Y-MISSING-IMG-ALT", category: "Accessibility", deepDiveCli: "@farryq/a11ylint", severity: "medium", message: "<img> element is missing an alt attribute.", fix: 'Add descriptive alt="..." (or alt="" for decorative images).' });
     }
   });
 
@@ -149,7 +176,7 @@ export function auditPath(targetPath: string): AuditReport {
         if (e.isDirectory()) walk(full);
         else if (e.isFile()) {
           const lower = e.name.toLowerCase();
-          if (lower === "dockerfile" || lower.startsWith("dockerfile.") || SCANNABLE_EXTS.has(path.extname(lower))) {
+          if (lower === "dockerfile" || lower.startsWith("dockerfile.") || lower === ".gitignore" || SCANNABLE_EXTS.has(path.extname(lower))) {
             files.push(full);
           }
         }

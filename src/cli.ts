@@ -12,12 +12,12 @@ function argValue(args: string[], flag: string): string | undefined {
 function main(): void {
   const args = process.argv.slice(2);
   if (args.includes("-h") || args.includes("--help")) {
-    console.log(`repoguard v0.1.0 — Zero-dependency static security auditor
+    console.log(`repoguard v0.2.0 — Zero-dependency static security auditor
 
 Usage:
   repoguard [path] [--json | --sarif | --markdown]
                [--save-baseline <file>] [--baseline <file>]
-               [--staged] [--quiet] [--ignore-rules R1,R2] [--output <file>] [--fail-on critical|high|medium|low]
+               [--staged] [--quiet] [--min-score <0-100>] [--ignore-rules R1,R2] [--output <file>] [--fail-on critical|high|medium|low]
   repoguard --demo`);
     return;
   }
@@ -30,7 +30,9 @@ Usage:
   const isQuiet = args.includes("--quiet");
   const saveBaselinePath = argValue(args, "--save-baseline");
   const outputPath = argValue(args, "--output");
-  const target = args.find((a, i) => !a.startsWith("-") && !["--save-baseline", "--baseline", "--ignore-rules", "--output", "--fail-on", "--expr", "--pattern", "--token"].includes(args[i - 1] ?? "")) ?? ".";
+  const minScoreRaw = argValue(args, "--min-score");
+  const minScore = minScoreRaw !== undefined ? Number(minScoreRaw) : undefined;
+  const target = args.find((a, i) => !a.startsWith("-") && !["--save-baseline", "--baseline", "--ignore-rules", "--output", "--fail-on", "--min-score", "--expr", "--pattern", "--token"].includes(args[i - 1] ?? "")) ?? ".";
 
   const config = isDemo ? {} : loadToolConfig(process.cwd());
   const baselinePath = argValue(args, "--baseline") ?? config.baseline;
@@ -104,6 +106,10 @@ Usage:
     fs.writeFileSync(outputPath, rendered + "\n", "utf8");
   } else if (!isQuiet || report.totalFindings > 0) {
     console.log(rendered);
+  }
+
+  if (!isDemo && minScore !== undefined && Number.isFinite(minScore) && report.score < minScore) {
+    process.exitCode = 1;
   }
 
   if (!isDemo && failOn) {
