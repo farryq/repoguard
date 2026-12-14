@@ -1,0 +1,19 @@
+{
+  "name": "@farryq/repoguard",
+  "version": "0.1.0",
+  "description": "1-command zero-dependency full-stack repository security, DevSecOps & FinOps auditor — auto-detects Docker, Terraform, K8s, GitHub Actions, package.json, .env, SQL, JWT, CORS, SSRF & logs with a 0-100 score and SARIF 2.1.0.",
+  "type": "module",
+  "license": "MIT",
+  "author": "farryq",
+  "repository": { "type": "git", "url": "git+https://github.com/farryq/repoguard.git" },
+  "homepage": "https://github.com/farryq/repoguard#readme",
+  "bugs": { "url": "https://github.com/farryq/repoguard/issues" },
+  "keywords": ["security", "devsecops", "static-analysis", "audit", "sarif", "ci", "docker", "terraform", "kubernetes", "cli"],
+  "bin": { "repoguard": "dist/cli.js" },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": ["dist", "README.md", "LICENSE"],
+  "engines": { "node": ">=18.0.0" },
+  "scripts": { "build": "tsup", "typecheck": "tsc --noEmit", "test": "vitest run" },
+  "devDependencies": { "@types/node": "^22.10.2", "tsup": "^8.3.5", "typescript": "^5.7.2", "vitest": "^3.0.4" }
+}

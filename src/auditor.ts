@@ -1,0 +1,177 @@
+import fs from "node:fs";
+import path from "node:path";
+
+export type Severity = "critical" | "high" | "medium" | "low";
+
+export interface Finding {
+  file: string;
+  line: number;
+  rule: string;
+  category: string;
+  deepDiveCli: string;
+  severity: Severity;
+  message: string;
+  fix: string;
+}
+
+export interface AuditReport {
+  scannedFiles: number;
+  score: number;
+  grade: "A" | "B" | "C" | "D" | "F";
+  detectedCategories: string[];
+  recommendedClis: string[];
+  totalFindings: number;
+  bySeverity: Record<Severity, number>;
+  findings: Finding[];
+}
+
+const SKIP_DIRS = new Set([".git", "node_modules", "dist", "build", ".venv", "__pycache__", ".next", "target"]);
+const SCANNABLE_EXTS = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".go", ".tf", ".yml", ".yaml", ".json", ".conf", ".sql"]);
+
+export function auditFileContent(content: string, fileLabel: string): Finding[] {
+  const findings: Finding[] = [];
+  const lines = content.split(/\r?\n/);
+  const base = path.basename(fileLabel).toLowerCase();
+
+  // 1. Dockerfile checks (-> @farryq/docklint)
+  if (base === "dockerfile" || base.startsWith("dockerfile.")) {
+    lines.forEach((raw, idx) => {
+      if (/^\s*FROM\s+\S+:latest\b/i.test(raw)) {
+        findings.push({ file: fileLabel, line: idx + 1, rule: "RG001-DOCKER-LATEST-TAG", category: "Docker", deepDiveCli: "@farryq/docklint", severity: "high", message: "Dockerfile uses mutable :latest base image.", fix: "Pin an immutable version tag or SHA256 digest." });
+      }
+    });
+    if (!/^\s*USER\s+/im.test(content)) {
+      findings.push({ file: fileLabel, line: 1, rule: "RG002-DOCKER-ROOT-USER", category: "Docker", deepDiveCli: "@farryq/docklint", severity: "high", message: "Dockerfile omits USER directive (container runs as root).", fix: "Add a non-root USER instruction." });
+    }
+  }
+
+  // 2. Terraform checks (-> @farryq/iacguard)
+  if (base.endsWith(".tf")) {
+    lines.forEach((raw, idx) => {
+      if (/\bacl\s*=\s*["']public-read(?:-write)?["']/.test(raw) || /\bpublicly_accessible\s*=\s*true\b/.test(raw)) {
+        findings.push({ file: fileLabel, line: idx + 1, rule: "RG003-IAC-PUBLIC-EXPOSURE", category: "Terraform", deepDiveCli: "@farryq/iacguard", severity: "critical", message: "Terraform resource grants public internet access (S3/RDS).", fix: "Restrict public access and place databases in private subnets." });
+      }
+      if (/\bcidr_blocks\s*=\s*\[[^\]]*["']0\.0\.0\.0\/0["']/.test(raw)) {
+        findings.push({ file: fileLabel, line: idx + 1, rule: "RG004-IAC-OPEN-CIDR", category: "Terraform", deepDiveCli: "@farryq/iacguard", severity: "high", message: "Security group opens 0.0.0.0/0 to the internet.", fix: "Scope CIDR blocks to VPC or corporate IP ranges." });
+      }
+    });
+  }
+
+  // 3. GitHub Actions checks (-> @farryq/ghalint & @farryq/ciquotaguard)
+  if (fileLabel.includes(".github/workflows") && /\.ya?ml$/i.test(base)) {
+    if (/\bjobs\s*:/.test(content) && !/\btimeout-minutes\s*:/.test(content)) {
+      findings.push({ file: fileLabel, line: 1, rule: "RG005-CI-MISSING-TIMEOUT", category: "CI/CD", deepDiveCli: "@farryq/ciquotaguard", severity: "medium", message: "GitHub Actions workflow omits timeout-minutes (risks 6h hung-runner bill).", fix: "Set timeout-minutes: 15 on every job." });
+    }
+    if (/pull_request_target/.test(content)) {
+      findings.push({ file: fileLabel, line: 1, rule: "RG006-GHA-PULL-REQUEST-TARGET", category: "CI/CD", deepDiveCli: "@farryq/ghalint", severity: "critical", message: "Workflow uses pull_request_target (pwn-request risk if checking out PR head).", fix: "Use pull_request or avoid executing untrusted PR code with write tokens." });
+    }
+  }
+
+  // 4. Kubernetes YAML checks (-> @farryq/k8slint)
+  if (/\.ya?ml$/i.test(base) && /\bkind:\s*(?:Deployment|Pod|DaemonSet|StatefulSet)\b/.test(content)) {
+    lines.forEach((raw, idx) => {
+      if (/\bprivileged\s*:\s*true\b/.test(raw)) {
+        findings.push({ file: fileLabel, line: idx + 1, rule: "RG007-K8S-PRIVILEGED", category: "Kubernetes", deepDiveCli: "@farryq/k8slint", severity: "critical", message: "Kubernetes container runs with privileged: true.", fix: "Set securityContext.privileged: false." });
+      }
+    });
+  }
+
+  // 5. package.json supply-chain checks (-> @farryq/depshield & @farryq/licenselint)
+  if (base === "package.json") {
+    if (/"(?:pre|post)?install"\s*:\s*"[^"]*(?:curl|wget|bash|sh\s+-c)/i.test(content)) {
+      findings.push({ file: fileLabel, line: 1, rule: "RG008-NPM-SUSPICIOUS-INSTALL", category: "Supply-Chain", deepDiveCli: "@farryq/depshield", severity: "critical", message: "package.json lifecycle script fetches/executes shell code.", fix: "Remove network/shell execution from install scripts." });
+    }
+  }
+
+  // 6. Source-code AppSec checks (Secrets, TLS, JWT, SQLi, SSRF, Logs, CORS)
+  lines.forEach((raw, idx) => {
+    const lineNo = idx + 1;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("#")) return;
+
+    if (/\b(?:AKIA[0-9A-Z]{16}|sk-(?:proj-|ant-|live-)?[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|whsec_[A-Za-z0-9]{16,})\b/.test(raw)) {
+      findings.push({ file: fileLabel, line: lineNo, rule: "RG009-HARDCODED-SECRET", category: "Secrets", deepDiveCli: "@farryq/piiscrub", severity: "critical", message: "Hardcoded API key or secret detected in source.", fix: "Move secrets to environment variables / secret manager and rotate immediately." });
+    }
+    if (/\brejectUnauthorized\s*:\s*false\b|\bverify\s*=\s*False\b|\bInsecureSkipVerify\s*:\s*true\b/.test(raw)) {
+      findings.push({ file: fileLabel, line: lineNo, rule: "RG010-TLS-VERIFY-DISABLED", category: "TLS/SSL", deepDiveCli: "@farryq/ssllint", severity: "critical", message: "TLS certificate verification is disabled (MITM risk).", fix: "Enable TLS verification and configure trusted CA certificates." });
+    }
+    if (/\bjwt\.decode\s*\(/.test(raw) && !/verify/i.test(raw)) {
+      findings.push({ file: fileLabel, line: lineNo, rule: "RG011-JWT-UNVERIFIED-DECODE", category: "Auth/JWT", deepDiveCli: "@farryq/jwtlint", severity: "critical", message: "jwt.decode() parses unverified JWT claims without signature verification.", fix: "Use jwt.verify() with an explicit algorithms allowlist." });
+    }
+    if (/`[^`]*\b(?:SELECT|INSERT|UPDATE|DELETE)\b[^`]*\$\{[^}]+\}[^`]*`/i.test(raw)) {
+      findings.push({ file: fileLabel, line: lineNo, rule: "RG012-SQL-TEMPLATE-INJECTION", category: "SQL/DB", deepDiveCli: "@farryq/sqllint", severity: "critical", message: "SQL query interpolates variable via template literal (${...}).", fix: "Use parameterized queries ($1 / ?)." });
+    }
+    if (/\b(?:fetch|axios\.get|requests\.get)\s*\(\s*(?:req\.(?:query|body|params)|request\.args)/i.test(raw)) {
+      findings.push({ file: fileLabel, line: lineNo, rule: "RG013-SSRF-DYNAMIC-URL", category: "SSRF", deepDiveCli: "@farryq/ssrfguard", severity: "critical", message: "Outbound HTTP call consumes user-controlled URL directly (SSRF risk).", fix: "Validate URL scheme/host against an allowlist and block private IPs." });
+    }
+    if (/\b(?:console\.log|logger\.\w+)\s*\([^)]*(?:process\.env|req\.headers\.authorization|\bpassword\b)/i.test(raw)) {
+      findings.push({ file: fileLabel, line: lineNo, rule: "RG014-SENSITIVE-LOG-LEAK", category: "Logging", deepDiveCli: "@farryq/logscrub", severity: "high", message: "Log statement may leak secrets, Authorization headers, or passwords.", fix: "Redact sensitive fields before logging." });
+    }
+  });
+
+  return findings;
+}
+
+export function buildReport(findings: Finding[], scannedFiles: number): AuditReport {
+  const bySeverity: Record<Severity, number> = { critical: 0, high: 0, medium: 0, low: 0 };
+  const cats = new Set<string>();
+  const clis = new Set<string>();
+  for (const f of findings) {
+    bySeverity[f.severity]++;
+    cats.add(f.category);
+    clis.add(f.deepDiveCli);
+  }
+  const penalty = bySeverity.critical * 20 + bySeverity.high * 10 + bySeverity.medium * 5 + bySeverity.low * 2;
+  const score = Math.max(0, 100 - penalty);
+  const grade: AuditReport["grade"] = score >= 90 ? "A" : score >= 75 ? "B" : score >= 60 ? "C" : score >= 40 ? "D" : "F";
+  return {
+    scannedFiles,
+    score,
+    grade,
+    detectedCategories: Array.from(cats).sort(),
+    recommendedClis: Array.from(clis).sort(),
+    totalFindings: findings.length,
+    bySeverity,
+    findings,
+  };
+}
+
+export function auditPath(targetPath: string): AuditReport {
+  const abs = path.resolve(targetPath);
+  const stat = fs.statSync(abs);
+  const files: string[] = [];
+  if (stat.isFile()) files.push(abs);
+  else {
+    const walk = (dir: string) => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (SKIP_DIRS.has(e.name)) continue;
+        const full = path.join(dir, e.name);
+        if (e.isDirectory()) walk(full);
+        else if (e.isFile()) {
+          const lower = e.name.toLowerCase();
+          if (lower === "dockerfile" || lower.startsWith("dockerfile.") || SCANNABLE_EXTS.has(path.extname(lower))) {
+            files.push(full);
+          }
+        }
+      }
+    };
+    walk(abs);
+  }
+  const baseDir = stat.isDirectory() ? abs : path.dirname(abs);
+  const findings: Finding[] = [];
+  for (const fp of files.sort()) {
+    const rel = path.relative(baseDir, fp).replace(/\\/g, "/") || path.basename(fp);
+    findings.push(...auditFileContent(fs.readFileSync(fp, "utf8"), rel));
+  }
+  return buildReport(findings, files.length);
+}
+
+export function buildDemoReport(): AuditReport {
+  const findings = [
+    ...auditFileContent("FROM node:latest\nWORKDIR /app\n", "Dockerfile"),
+    ...auditFileContent('resource "aws_s3_bucket" "b" { acl = "public-read" }\n', "infra/main.tf"),
+    ...auditFileContent("on: pull_request_target\njobs:\n  ci:\n    runs-on: ubuntu-latest\n", ".github/workflows/ci.yml"),
+    ...auditFileContent('const u = jwt.decode(tok);\nconst q = `SELECT * FROM users WHERE id = ${id}`;\nconsole.log(process.env);\n', "src/server.ts"),
+  ];
+  return buildReport(findings, 4);
+}

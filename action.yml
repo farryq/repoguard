@@ -1,0 +1,37 @@
+name: "repoguard Full-Stack Security Audit"
+description: "1-command full-stack repository security, DevSecOps & FinOps audit with 0-100 score and SARIF 2.1.0."
+branding:
+  icon: "shield"
+  color: "green"
+inputs:
+  path:
+    description: "Target directory to audit"
+    required: false
+    default: "."
+  fail-on:
+    description: "Fail CI on findings at or above severity (low|medium|high|critical)"
+    required: false
+    default: "high"
+  sarif-file:
+    description: "Optional path to write SARIF 2.1.0 report"
+    required: false
+    default: ""
+  baseline:
+    description: "Optional baseline JSON path"
+    required: false
+    default: ""
+runs:
+  using: "composite"
+  steps:
+    - name: Run repoguard
+      shell: bash
+      run: |
+        ARGS="${{ inputs.path }} --fail-on ${{ inputs.fail-on }}"
+        if [ -n "${{ inputs.baseline }}" ]; then
+          ARGS="$ARGS --baseline ${{ inputs.baseline }}"
+        fi
+        if [ -n "${{ inputs.sarif-file }}" ]; then
+          npx --yes @farryq/repoguard@0.1.0 $ARGS --sarif --output "${{ inputs.sarif-file }}"
+        else
+          npx --yes @farryq/repoguard@0.1.0 $ARGS --markdown >> "$GITHUB_STEP_SUMMARY" || npx --yes @farryq/repoguard@0.1.0 $ARGS
+        fi
