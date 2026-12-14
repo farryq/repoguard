@@ -26,7 +26,7 @@ export interface AuditReport {
 }
 
 const SKIP_DIRS = new Set([".git", "node_modules", "dist", "build", ".venv", "__pycache__", ".next", "target"]);
-const SCANNABLE_EXTS = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".go", ".tf", ".yml", ".yaml", ".json", ".conf", ".sql"]);
+const SCANNABLE_EXTS = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".go", ".tf", ".yml", ".yaml", ".json", ".conf", ".sql", ".graphql", ".gql"]);
 
 export function auditFileContent(content: string, fileLabel: string): Finding[] {
   const findings: Finding[] = [];
@@ -101,6 +101,16 @@ export function auditFileContent(content: string, fileLabel: string): Finding[] 
     findings.push({ file: fileLabel, line: 1, rule: "RG015-CORS-WILDCARD-CREDENTIALS", category: "CORS/Headers", deepDiveCli: "@farryq/corslint", severity: "critical", message: "Wildcard CORS origin combined with credentials: true exposes authenticated endpoints.", fix: "Use an explicit allowlist of trusted origins when credentials are enabled." });
   }
 
+  // 5e. Webhook handler without HMAC verification (-> @farryq/webhooklint)
+  if (/\/webhooks?\b|stripe-signature|x-hub-signature/i.test(content) && !/createHmac|constructEvent|timingSafeEqual|compare_digest/i.test(content)) {
+    findings.push({ file: fileLabel, line: 1, rule: "RG024-WEBHOOK-MISSING-SIGNATURE", category: "Webhooks", deepDiveCli: "@farryq/webhooklint", severity: "critical", message: "Webhook route lacks HMAC signature verification.", fix: "Verify provider webhook HMAC signature using timing-safe comparison." });
+  }
+
+  // 5f. Nginx off-by-slash alias traversal (-> @farryq/nginxguard)
+  if (base.endsWith(".conf") && /location\s+\/[A-Za-z0-9_.-]+\s*\{[\s\S]{0,120}\balias\s+\/[^;]+\/\s*;/.test(content)) {
+    findings.push({ file: fileLabel, line: 1, rule: "RG022-NGINX-ALIAS-TRAVERSAL", category: "Nginx", deepDiveCli: "@farryq/nginxguard", severity: "critical", message: "Nginx location without trailing '/' paired with alias ending in '/' enables path traversal.", fix: "Add a trailing slash to the location directive." });
+  }
+
   // 6. Source-code AppSec checks (Secrets, TLS, JWT, SQLi, SSRF, Logs, CORS)
   lines.forEach((raw, idx) => {
     const lineNo = idx + 1;
@@ -133,6 +143,15 @@ export function auditFileContent(content: string, fileLabel: string): Finding[] 
     }
     if (/\.(?:tsx|jsx|html|htm|vue)$/i.test(base) && /<img\b[^>]*>/i.test(raw) && !/\balt\s*=/i.test(raw)) {
       findings.push({ file: fileLabel, line: lineNo, rule: "RG019-A11Y-MISSING-IMG-ALT", category: "Accessibility", deepDiveCli: "@farryq/a11ylint", severity: "medium", message: "<img> element is missing an alt attribute.", fix: 'Add descriptive alt="..." (or alt="" for decorative images).' });
+    }
+    if (/\bACL\s*[:=]\s*['"]public-read(?:-write)?['"]/i.test(raw)) {
+      findings.push({ file: fileLabel, line: lineNo, rule: "RG021-S3-PUBLIC-ACL", category: "Cloud Storage", deepDiveCli: "@farryq/s3guard", severity: "critical", message: "Cloud object upload sets public-read/public-read-write ACL.", fix: "Use private ACLs with CDN OAC or short-lived presigned URLs." });
+    }
+    if (/\.(?:graphql|gql)$/i.test(base) && /^\s*(?:password|passwordHash|secretKey|apiKey|privateKey)\s*:/i.test(raw)) {
+      findings.push({ file: fileLabel, line: lineNo, rule: "RG023-GRAPHQL-SENSITIVE-FIELD", category: "GraphQL", deepDiveCli: "@farryq/graphlint", severity: "critical", message: "GraphQL schema exposes sensitive credential field directly on a type.", fix: "Remove sensitive credential fields from public GraphQL types." });
+    }
+    if (/\bskipFailedRequests\s*:\s*true\b/.test(raw)) {
+      findings.push({ file: fileLabel, line: lineNo, rule: "RG025-RATELIMIT-SKIP-FAILED", category: "Rate Limit", deepDiveCli: "@farryq/ratelint", severity: "high", message: "Rate limiter sets skipFailedRequests: true, permitting unlimited brute-force guesses.", fix: "Set skipFailedRequests: false on auth/API rate limiters." });
     }
   });
 
