@@ -25,8 +25,48 @@ export interface AuditReport {
   findings: Finding[];
 }
 
-const SKIP_DIRS = new Set([".git", "node_modules", "dist", "build", ".venv", "__pycache__", ".next", "target"]);
+const SKIP_DIRS = new Set([".git", "node_modules", "dist", "build", ".venv", "__pycache__", ".next", "target", "coverage"]);
+const TEST_DIRS = new Set(["test", "tests", "__tests__", "__mocks__", "fixtures", "__fixtures__", "e2e"]);
 const SCANNABLE_EXTS = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".go", ".tf", ".yml", ".yaml", ".json", ".conf", ".sql", ".graphql", ".gql"]);
+
+export interface AuditOptions {
+  includeTests?: boolean;
+  ignorePatterns?: string[];
+}
+
+export function isTestOrFixturePath(relPath: string): boolean {
+  const norm = relPath.replace(/\\/g, "/");
+  const segments = norm.split("/");
+  if (segments.some((s) => TEST_DIRS.has(s.toLowerCase()))) return true;
+  const base = path.basename(norm).toLowerCase();
+  return /\.(?:test|spec|fixture|mock)\.[^.]+$/.test(base);
+}
+
+export function loadIgnorePatterns(rootDir: string): string[] {
+  const ignoreFile = path.join(rootDir, ".repoguardignore");
+  if (!fs.existsSync(ignoreFile)) return [];
+  return fs
+    .readFileSync(ignoreFile, "utf8")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && !l.startsWith("#"));
+}
+
+function matchesIgnore(relPath: string, patterns: string[]): boolean {
+  const norm = relPath.replace(/\\/g, "/");
+  for (const pat of patterns) {
+    const clean = pat.replace(/^\/+|\/+$/g, "");
+    if (!clean) continue;
+    if (norm === clean || norm.startsWith(`${clean}/`) || norm.includes(`/${clean}/`) || norm.endsWith(`/${clean}`)) {
+      return true;
+    }
+    if (clean.includes("*")) {
+      const re = new RegExp("^" + clean.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*") + "$");
+      if (re.test(norm) || re.test(path.basename(norm))) return true;
+    }
+  }
+  return false;
+}
 
 export function auditFileContent(content: string, fileLabel: string): Finding[] {
   const findings: Finding[] = [];
@@ -209,9 +249,11 @@ export function buildReport(findings: Finding[], scannedFiles: number): AuditRep
   };
 }
 
-export function auditPath(targetPath: string): AuditReport {
+export function auditPath(targetPath: string, options: AuditOptions = {}): AuditReport {
   const abs = path.resolve(targetPath);
   const stat = fs.statSync(abs);
+  const baseDir = stat.isDirectory() ? abs : path.dirname(abs);
+  const ignorePatterns = [...loadIgnorePatterns(baseDir), ...(options.ignorePatterns ?? [])];
   const files: string[] = [];
   if (stat.isFile()) files.push(abs);
   else {
@@ -219,8 +261,12 @@ export function auditPath(targetPath: string): AuditReport {
       for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
         if (SKIP_DIRS.has(e.name)) continue;
         const full = path.join(dir, e.name);
+        const rel = path.relative(baseDir, full).replace(/\\/g, "/");
+        if (matchesIgnore(rel, ignorePatterns)) continue;
+        if (!options.includeTests && e.isDirectory() && TEST_DIRS.has(e.name.toLowerCase())) continue;
         if (e.isDirectory()) walk(full);
         else if (e.isFile()) {
+          if (!options.includeTests && isTestOrFixturePath(rel)) continue;
           const lower = e.name.toLowerCase();
           if (lower === "dockerfile" || lower.startsWith("dockerfile.") || lower === ".gitignore" || lower === ".env" || lower.startsWith(".env.") || SCANNABLE_EXTS.has(path.extname(lower))) {
             files.push(full);
@@ -230,13 +276,32 @@ export function auditPath(targetPath: string): AuditReport {
     };
     walk(abs);
   }
-  const baseDir = stat.isDirectory() ? abs : path.dirname(abs);
   const findings: Finding[] = [];
   for (const fp of files.sort()) {
     const rel = path.relative(baseDir, fp).replace(/\\/g, "/") || path.basename(fp);
     findings.push(...auditFileContent(fs.readFileSync(fp, "utf8"), rel));
   }
   return buildReport(findings, files.length);
+}
+
+export function installPreCommitHook(repoRoot: string, failOn: Severity = "high"): { hookPath: string; status: "created" | "appended" | "already_installed" } {
+  const gitDir = path.join(repoRoot, ".git");
+  if (!fs.existsSync(gitDir)) {
+    throw new Error(`No .git directory found at ${repoRoot}. Run inside a git repository.`);
+  }
+  const hooksDir = path.join(gitDir, "hooks");
+  fs.mkdirSync(hooksDir, { recursive: true });
+  const hookPath = path.join(hooksDir, "pre-commit");
+  const marker = "# repoguard-pre-commit";
+  const snippet = `${marker}\nnpx -y @farryq/repoguard --staged --fail-on ${failOn}\n`;
+  if (fs.existsSync(hookPath)) {
+    const existing = fs.readFileSync(hookPath, "utf8");
+    if (existing.includes(marker)) return { hookPath, status: "already_installed" };
+    fs.writeFileSync(hookPath, `${existing.trimEnd()}\n\n${snippet}`, { mode: 0o755 });
+    return { hookPath, status: "appended" };
+  }
+  fs.writeFileSync(hookPath, `#!/bin/sh\nset -e\n\n${snippet}`, { mode: 0o755 });
+  return { hookPath, status: "created" };
 }
 
 export function generateCiWorkflow(minScore = 80): string {

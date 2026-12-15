@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { auditPath, buildDemoReport, buildReport, generateCiWorkflow } from "./auditor.js";
+import { auditPath, buildDemoReport, buildReport, generateCiWorkflow, installPreCommitHook, type Severity } from "./auditor.js";
 import { applyInlineSuppressions, filterFindings, getStagedFiles, loadBaseline, loadToolConfig, saveBaseline } from "./baseline.js";
 import { renderMarkdown, renderSarif, renderTerminal } from "./reporter.js";
 
@@ -12,14 +12,22 @@ function argValue(args: string[], flag: string): string | undefined {
 function main(): void {
   const args = process.argv.slice(2);
   if (args.includes("-h") || args.includes("--help")) {
-    console.log(`repoguard v0.4.0 — Zero-dependency full-stack security auditor (30 rules)
+    console.log(`repoguard v0.5.0 — Zero-dependency full-stack security auditor (30 rules)
 
 Usage:
   repoguard [path] [--json | --sarif | --markdown]
-               [--save-baseline <file>] [--baseline <file>]
+               [--include-tests] [--save-baseline <file>] [--baseline <file>]
                [--staged] [--quiet] [--min-score <0-100>] [--ignore-rules R1,R2] [--output <file>] [--fail-on critical|high|medium|low]
   repoguard --init-ci [--min-score <0-100>] [--output .github/workflows/repoguard.yml]
+  repoguard --init-hook [--fail-on critical|high|medium|low]
   repoguard --demo`);
+    return;
+  }
+
+  if (args.includes("--init-hook")) {
+    const hookFail = (argValue(args, "--fail-on") ?? "high") as Severity;
+    const res = installPreCommitHook(process.cwd(), hookFail);
+    console.log(`Pre-commit hook ${res.status} at ${res.hookPath} (--staged --fail-on ${hookFail})`);
     return;
   }
 
@@ -40,6 +48,7 @@ Usage:
   const isMarkdown = args.includes("--markdown");
   const isStaged = args.includes("--staged");
   const isQuiet = args.includes("--quiet");
+  const includeTests = args.includes("--include-tests");
   const saveBaselinePath = argValue(args, "--save-baseline");
   const outputPath = argValue(args, "--output");
   const minScoreRaw = argValue(args, "--min-score");
@@ -54,7 +63,7 @@ Usage:
   ];
   const failOn = argValue(args, "--fail-on") ?? config.failOn;
 
-  let report = isDemo ? buildDemoReport() : auditPath(target);
+  let report = isDemo ? buildDemoReport() : auditPath(target, { includeTests });
 
   if (isStaged && !isDemo) {
     const staged = getStagedFiles(process.cwd());

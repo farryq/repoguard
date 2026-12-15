@@ -1,7 +1,7 @@
 {
   "name": "@farryq/repoguard",
-  "version": "0.4.0",
-  "description": "1-command zero-dependency full-stack repository security, DevSecOps & FinOps auditor — 30 cross-stack rules across Docker, Terraform, K8s, Helm, GitHub Actions, package.json, .env, SQL, JWT, CORS, SSRF & logs with 0-100 score, SARIF 2.1.0 & --init-ci.",
+  "version": "0.5.0",
+  "description": "1-command zero-dependency full-stack repository security, DevSecOps & FinOps auditor — 30 cross-stack rules, smart test/ignore filtering, 0-100 score, SARIF 2.1.0, --init-ci & --init-hook.",
   "type": "module",
   "license": "MIT",
   "author": "farryq",
