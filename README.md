@@ -1,44 +1,62 @@
-# 🛡️ repoguard
+# @farryq/repoguard
 
 [![npm version](https://img.shields.io/npm/v/@farryq/repoguard)](https://www.npmjs.com/package/@farryq/repoguard)
-[![npm downloads](https://img.shields.io/npm/dm/@farryq/repoguard)](https://www.npmjs.com/package/@farryq/repoguard)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![CI](https://github.com/farryq/repoguard/actions/workflows/ci.yml/badge.svg)](https://github.com/farryq/repoguard/actions)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
-**One-command, zero-dependency full-stack repository security, DevSecOps & FinOps auditor** — the unified entry point to the **40-tool `@farryq/*` open-source CLI suite**.
+**1-command zero-dependency full-stack repository security, DevSecOps & FinOps auditor — 30 cross-stack rules across Docker, Terraform, Kubernetes, Helm, GitHub Actions, `package.json`, `.env`, SQL, JWT, CORS, SSRF, ReDoS, Cron, S3, Nginx, GraphQL, Webhooks & logs with a 0–100 score, SARIF 2.1.0, `--init-ci`, and `--init-hook`.**
 
-Automatically detects and audits **Dockerfiles, Terraform (`.tf`), Kubernetes YAML, GitHub Actions, `package.json`, Secrets, TLS/SSL, JWT, SQLi, SSRF, and Logging** — producing a **0–100 Grade (A–F)**, **SARIF 2.1.0**, **Baseline PR Diffing**, **`--staged` pre-commit mode**, and targeted recommendations to deep-dive `@farryq/*` CLIs.
-
-## Quick Start
+## Quick Start (Zero Config)
 
 ```bash
-# Instant demo
-npx @farryq/repoguard --demo
+# Audit current repo (automatically skips tests/mocks to avoid false positives)
+npx @farryq/repoguard .
 
-# Audit your repository
-npx @farryq/repoguard . --fail-on high
+# Install a local Git pre-commit hook to block secrets & high-severity bugs before commit
+npx @farryq/repoguard --init-hook --fail-on high
 
-# Git pre-commit hook (staged files only)
-npx @farryq/repoguard --staged --fail-on high
+# Generate a ready-to-commit GitHub Actions Code Scanning (SARIF) workflow
+npx @farryq/repoguard --init-ci --min-score 80
 
-# SARIF 2.1.0 for GitHub Code Scanning
-npx @farryq/repoguard . --sarif --output repoguard.sarif
+# Gate CI on minimum security score or SARIF output
+npx @farryq/repoguard . --min-score 80 --sarif --output repoguard.sarif
 ```
 
-## GitHub Action
+## Real Terminal Output (`--demo`)
 
-```yaml
-- uses: farryq/repoguard@v0.1.0
-  with:
-    path: .
-    fail-on: high
-    sarif-file: repoguard.sarif
+```text
+repoguard — Score: 0/100 (Grade F) | 4 file(s), 9 finding(s)
+  critical=5  high=3  medium=1  low=0
+
+[HIGH] RG001-DOCKER-LATEST-TAG [Docker]  Dockerfile:1
+       Dockerfile uses mutable :latest base image.
+       Fix: Pin an immutable version tag or SHA256 digest. (Deep audit: npx @farryq/docklint)
+[CRIT] RG003-IAC-PUBLIC-EXPOSURE [Terraform]  infra/main.tf:1
+       Terraform resource grants public internet access (S3/RDS).
+       Fix: Restrict public access and place databases in private subnets. (Deep audit: npx @farryq/iacguard)
+[CRIT] RG006-GHA-PULL-REQUEST-TARGET [CI/CD]  .github/workflows/ci.yml:1
+       Workflow uses pull_request_target (pwn-request risk if checking out PR head).
+       Fix: Use pull_request or avoid executing untrusted PR code with write tokens. (Deep audit: npx @farryq/ghalint)
+[CRIT] RG011-JWT-UNVERIFIED-DECODE [Auth/JWT]  src/server.ts:1
+       jwt.decode() parses unverified JWT claims without signature verification.
+       Fix: Use jwt.verify() with an explicit algorithms allowlist. (Deep audit: npx @farryq/jwtlint)
+[CRIT] RG012-SQL-TEMPLATE-INJECTION [SQL/DB]  src/server.ts:2
+       SQL query interpolates variable via template literal (${...}).
+       Fix: Use parameterized queries ($1 / ?). (Deep audit: npx @farryq/sqllint)
+
+Recommended deep-dive @farryq CLIs for this repo:
+  - npx @farryq/ciquotaguard .  ·  npx @farryq/docklint .  ·  npx @farryq/ghalint .
+  - npx @farryq/iacguard .      ·  npx @farryq/jwtlint .   ·  npx @farryq/logscrub .
+  - npx @farryq/s3guard .       ·  npx @farryq/sqllint .
 ```
 
-## Related Deep-Dive CLIs in the `@farryq` Suite
-- **Containers & Cloud**: [`@farryq/docklint`](https://github.com/farryq/docklint) · [`@farryq/k8slint`](https://github.com/farryq/k8slint) · [`@farryq/helmlint`](https://github.com/farryq/helmlint) · [`@farryq/iacguard`](https://github.com/farryq/iacguard) · [`@farryq/s3guard`](https://github.com/farryq/s3guard)
-- **AppSec & APIs**: [`@farryq/sqllint`](https://github.com/farryq/sqllint) · [`@farryq/ssrfguard`](https://github.com/farryq/ssrfguard) · [`@farryq/jwtlint`](https://github.com/farryq/jwtlint) · [`@farryq/corslint`](https://github.com/farryq/corslint) · [`@farryq/ssllint`](https://github.com/farryq/ssllint) · [`@farryq/logscrub`](https://github.com/farryq/logscrub)
-- **CI/CD & Supply Chain**: [`@farryq/ghalint`](https://github.com/farryq/ghalint) · [`@farryq/ciquotaguard`](https://github.com/farryq/ciquotaguard) · [`@farryq/depshield`](https://github.com/farryq/depshield) · [`@farryq/licenselint`](https://github.com/farryq/licenselint) · [`@farryq/envguard`](https://github.com/farryq/envguard)
-- **AI Agents & LLMs**: [`@farryq/mcpweigh`](https://github.com/mcpweigh/mcpweigh) · [`@farryq/ruleweigh`](https://github.com/farryq/ruleweigh) · [`@farryq/tokendiff`](https://github.com/farryq/tokendiff) · [`@farryq/llmbill`](https://github.com/farryq/llmbill) · [`@farryq/mcpshield`](https://github.com/farryq/mcpshield) · [`@farryq/piiscrub`](https://github.com/farryq/piiscrub)
+## Noise Control & Ignoring Paths
 
-## License
-MIT
+- Test and fixture files (`tests/`, `__tests__/`, `*.test.*`, `*.spec.*`, `fixtures/`) are **skipped by default** (pass `--include-tests` to scan them).
+- Add a `.repoguardignore` file at your repo root (one path prefix or glob per line) to ignore generated or vendor directories.
+- Use `--save-baseline .repoguard-baseline.json` + `--baseline .repoguard-baseline.json` to gate **only new findings** in PRs.
+
+## Free Offline Browser Companions
+
+Need a quick visual check without installing anything? Try our 100% client-side developer tools:
+- [SafeParse — AI PII Redactor](https://safeparse.qufengyu.com) · [JWTLens — Offline JWT Inspector](https://jwt.qufengyu.com) · [RegexSnap — ReDoS Tester](https://regex.qufengyu.com) · [CronExplain — Cron Translator](https://cron.qufengyu.com) · [DiffSnap — Offline Diff](https://diff.qufengyu.com) · [ContrastKit — WCAG Checker](https://color.qufengyu.com)
