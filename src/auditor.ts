@@ -39,6 +39,9 @@ export function auditFileContent(content: string, fileLabel: string): Finding[] 
       if (/^\s*FROM\s+\S+:latest\b/i.test(raw)) {
         findings.push({ file: fileLabel, line: idx + 1, rule: "RG001-DOCKER-LATEST-TAG", category: "Docker", deepDiveCli: "@farryq/docklint", severity: "high", message: "Dockerfile uses mutable :latest base image.", fix: "Pin an immutable version tag or SHA256 digest." });
       }
+      if (/^\s*ADD\s+https?:\/\//i.test(raw)) {
+        findings.push({ file: fileLabel, line: idx + 1, rule: "RG027-DOCKER-ADD-REMOTE-URL", category: "Docker", deepDiveCli: "@farryq/docklint", severity: "high", message: "Dockerfile uses ADD with a remote URL (no checksum verification, bloats layer).", fix: "Use RUN curl -fsSL with SHA256 verification instead of ADD." });
+      }
     });
     if (!/^\s*USER\s+/im.test(content)) {
       findings.push({ file: fileLabel, line: 1, rule: "RG002-DOCKER-ROOT-USER", category: "Docker", deepDiveCli: "@farryq/docklint", severity: "high", message: "Dockerfile omits USER directive (container runs as root).", fix: "Add a non-root USER instruction." });
@@ -72,6 +75,27 @@ export function auditFileContent(content: string, fileLabel: string): Finding[] 
     lines.forEach((raw, idx) => {
       if (/\bprivileged\s*:\s*true\b/.test(raw)) {
         findings.push({ file: fileLabel, line: idx + 1, rule: "RG007-K8S-PRIVILEGED", category: "Kubernetes", deepDiveCli: "@farryq/k8slint", severity: "critical", message: "Kubernetes container runs with privileged: true.", fix: "Set securityContext.privileged: false." });
+      }
+      if (/\b(?:hostNetwork|hostPID)\s*:\s*true\b/.test(raw)) {
+        findings.push({ file: fileLabel, line: idx + 1, rule: "RG026-K8S-HOST-NAMESPACE", category: "Kubernetes", deepDiveCli: "@farryq/k8slint", severity: "critical", message: "Kubernetes pod shares hostNetwork or hostPID namespace.", fix: "Disable hostNetwork and hostPID to isolate workloads from the node." });
+      }
+    });
+  }
+
+  // 4b. Helm values default credentials (-> @farryq/helmlint)
+  if (/values(?:\.[a-z0-9_-]+)?\.ya?ml$/i.test(base)) {
+    lines.forEach((raw, idx) => {
+      if (/^\s*(?:password|adminPassword|rootPassword|jwtSecret)\s*:\s*["']?(?:admin|password|changeme|secret|default|root)["']?\s*$/i.test(raw)) {
+        findings.push({ file: fileLabel, line: idx + 1, rule: "RG029-HELM-DEFAULT-SECRET", category: "Helm", deepDiveCli: "@farryq/helmlint", severity: "critical", message: "Helm values file contains a weak/default credential literal.", fix: "Inject secrets via existingSecret or External Secrets Operator." });
+      }
+    });
+  }
+
+  // 4c. Committed .env secret values (-> @farryq/envguard)
+  if (/^\.env(?:\.(?!example|sample|template)[a-z0-9_-]+)?$/i.test(base)) {
+    lines.forEach((raw, idx) => {
+      if (/^\s*(?:DATABASE_URL|REDIS_URL|MONGO_URI)\s*=\s*["']?[a-z+]+:\/\/[^:\s]+:[^@\s]+@/i.test(raw) || /^\s*[A-Z0-9_]*(?:SECRET|TOKEN|API_KEY|PRIVATE_KEY)\s*=\s*["']?[A-Za-z0-9_\-\/+]{16,}/i.test(raw)) {
+        findings.push({ file: fileLabel, line: idx + 1, rule: "RG030-ENV-COMMITTED-SECRET", category: "Env/Secrets", deepDiveCli: "@farryq/envguard", severity: "critical", message: "Committed .env file contains a credential or secret value.", fix: "Remove .env from git history, rotate credentials, and commit only .env.example." });
       }
     });
   }
@@ -153,6 +177,9 @@ export function auditFileContent(content: string, fileLabel: string): Finding[] 
     if (/\bskipFailedRequests\s*:\s*true\b/.test(raw)) {
       findings.push({ file: fileLabel, line: lineNo, rule: "RG025-RATELIMIT-SKIP-FAILED", category: "Rate Limit", deepDiveCli: "@farryq/ratelint", severity: "high", message: "Rate limiter sets skipFailedRequests: true, permitting unlimited brute-force guesses.", fix: "Set skipFailedRequests: false on auth/API rate limiters." });
     }
+    if (/\.(?:ts|tsx|js|jsx|mjs|cjs)$/i.test(base) && /\b(?:eval|new\s+Function)\s*\(\s*[^"'`\s)]/.test(raw)) {
+      findings.push({ file: fileLabel, line: lineNo, rule: "RG028-DYNAMIC-CODE-EXEC", category: "Code Injection", deepDiveCli: "@farryq/repoguard", severity: "critical", message: "Dynamic eval() or new Function() executes runtime input as code.", fix: "Replace dynamic code execution with safe parsers (JSON.parse or allowlisted dispatch)." });
+    }
   });
 
   return findings;
@@ -195,7 +222,7 @@ export function auditPath(targetPath: string): AuditReport {
         if (e.isDirectory()) walk(full);
         else if (e.isFile()) {
           const lower = e.name.toLowerCase();
-          if (lower === "dockerfile" || lower.startsWith("dockerfile.") || lower === ".gitignore" || SCANNABLE_EXTS.has(path.extname(lower))) {
+          if (lower === "dockerfile" || lower.startsWith("dockerfile.") || lower === ".gitignore" || lower === ".env" || lower.startsWith(".env.") || SCANNABLE_EXTS.has(path.extname(lower))) {
             files.push(full);
           }
         }
@@ -210,6 +237,38 @@ export function auditPath(targetPath: string): AuditReport {
     findings.push(...auditFileContent(fs.readFileSync(fp, "utf8"), rel));
   }
   return buildReport(findings, files.length);
+}
+
+export function generateCiWorkflow(minScore = 80): string {
+  const safeMin = Math.max(0, Math.min(100, Math.round(minScore)));
+  return `name: RepoGuard Security Audit
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  repoguard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run RepoGuard audit
+        run: npx -y @farryq/repoguard . --sarif --output repoguard.sarif --min-score ${safeMin}
+      - name: Upload SARIF to GitHub Code Scanning
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: repoguard.sarif
+`;
 }
 
 export function buildDemoReport(): AuditReport {

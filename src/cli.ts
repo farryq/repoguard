@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { auditPath, buildDemoReport } from "./auditor.js";
+import { auditPath, buildDemoReport, buildReport, generateCiWorkflow } from "./auditor.js";
 import { applyInlineSuppressions, filterFindings, getStagedFiles, loadBaseline, loadToolConfig, saveBaseline } from "./baseline.js";
 import { renderMarkdown, renderSarif, renderTerminal } from "./reporter.js";
 
@@ -12,13 +12,25 @@ function argValue(args: string[], flag: string): string | undefined {
 function main(): void {
   const args = process.argv.slice(2);
   if (args.includes("-h") || args.includes("--help")) {
-    console.log(`repoguard v0.2.0 — Zero-dependency static security auditor
+    console.log(`repoguard v0.4.0 — Zero-dependency full-stack security auditor (30 rules)
 
 Usage:
   repoguard [path] [--json | --sarif | --markdown]
                [--save-baseline <file>] [--baseline <file>]
                [--staged] [--quiet] [--min-score <0-100>] [--ignore-rules R1,R2] [--output <file>] [--fail-on critical|high|medium|low]
+  repoguard --init-ci [--min-score <0-100>] [--output .github/workflows/repoguard.yml]
   repoguard --demo`);
+    return;
+  }
+
+  if (args.includes("--init-ci")) {
+    const minScoreArg = argValue(args, "--min-score");
+    const minScoreNum = minScoreArg !== undefined && Number.isFinite(Number(minScoreArg)) ? Number(minScoreArg) : 80;
+    const wfOut = argValue(args, "--output") ?? ".github/workflows/repoguard.yml";
+    const resolved = path.resolve(wfOut);
+    fs.mkdirSync(path.dirname(resolved), { recursive: true });
+    fs.writeFileSync(resolved, generateCiWorkflow(minScoreNum), "utf8");
+    console.log(`Generated GitHub Actions workflow at ${wfOut} (min-score: ${minScoreNum})`);
     return;
   }
 
@@ -42,7 +54,7 @@ Usage:
   ];
   const failOn = argValue(args, "--fail-on") ?? config.failOn;
 
-  const report = isDemo ? buildDemoReport() : auditPath(target);
+  let report = isDemo ? buildDemoReport() : auditPath(target);
 
   if (isStaged && !isDemo) {
     const staged = getStagedFiles(process.cwd());
@@ -51,12 +63,7 @@ Usage:
       const sub = auditPath(fp);
       mergedFindings.push(...sub.findings);
     }
-    const bySeverity = { critical: 0, high: 0, medium: 0, low: 0 };
-    for (const f of mergedFindings) bySeverity[f.severity]++;
-    report.scannedFiles = staged.length;
-    report.findings = mergedFindings;
-    report.totalFindings = mergedFindings.length;
-    report.bySeverity = bySeverity;
+    report = buildReport(mergedFindings, staged.length);
   }
 
   if (!isDemo && report.findings.length > 0 && fs.existsSync(target)) {
@@ -72,11 +79,7 @@ Usage:
     }
     const afterInline = applyInlineSuppressions(report.findings, contentMap);
     if (afterInline.suppressedCount > 0) {
-      const bySeverity = { critical: 0, high: 0, medium: 0, low: 0 };
-      for (const f of afterInline.findings) bySeverity[f.severity]++;
-      report.findings = afterInline.findings;
-      report.totalFindings = afterInline.findings.length;
-      report.bySeverity = bySeverity;
+      report = buildReport(afterInline.findings, report.scannedFiles);
     }
   }
 
@@ -87,11 +90,7 @@ Usage:
   if (baselinePath || ignoreRules.length > 0) {
     const baseline = baselinePath ? loadBaseline(baselinePath) : undefined;
     const filtered = filterFindings(report.findings, { baseline, ignoreRules });
-    const bySeverity = { critical: 0, high: 0, medium: 0, low: 0 };
-    for (const f of filtered.findings) bySeverity[f.severity]++;
-    report.findings = filtered.findings;
-    report.totalFindings = filtered.findings.length;
-    report.bySeverity = bySeverity;
+    report = buildReport(filtered.findings, report.scannedFiles);
   }
 
   const rendered = isSarif
