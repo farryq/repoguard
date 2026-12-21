@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { auditPath, buildDemoReport, buildReport, generateCiWorkflow, installPreCommitHook, type Severity } from "./auditor.js";
 import { applyInlineSuppressions, filterFindings, getStagedFiles, loadBaseline, loadToolConfig, saveBaseline } from "./baseline.js";
-import { renderMarkdown, renderSarif, renderTerminal } from "./reporter.js";
+import { renderHtml, renderMarkdown, renderSarif, renderSummary, renderTerminal } from "./reporter.js";
 
 function argValue(args: string[], flag: string): string | undefined {
   const idx = args.indexOf(flag);
@@ -11,11 +11,15 @@ function argValue(args: string[], flag: string): string | undefined {
 
 function main(): void {
   const args = process.argv.slice(2);
+  if (args.includes("-v") || args.includes("--version")) {
+    console.log("0.6.0");
+    return;
+  }
   if (args.includes("-h") || args.includes("--help")) {
-    console.log(`repoguard v0.5.0 — Zero-dependency full-stack security auditor (30 rules)
+    console.log(`repoguard v0.6.0 — Zero-dependency full-stack security auditor (30 rules)
 
 Usage:
-  repoguard [path] [--json | --sarif | --markdown]
+  repoguard [path] [--json | --sarif | --markdown | --summary | --html <report.html>]
                [--include-tests] [--save-baseline <file>] [--baseline <file>]
                [--staged] [--quiet] [--min-score <0-100>] [--ignore-rules R1,R2] [--output <file>] [--fail-on critical|high|medium|low]
   repoguard --init-ci [--min-score <0-100>] [--output .github/workflows/repoguard.yml]
@@ -46,14 +50,16 @@ Usage:
   const isJson = args.includes("--json");
   const isSarif = args.includes("--sarif");
   const isMarkdown = args.includes("--markdown");
+  const isSummary = args.includes("--summary");
   const isStaged = args.includes("--staged");
   const isQuiet = args.includes("--quiet");
   const includeTests = args.includes("--include-tests");
+  const htmlPath = argValue(args, "--html");
   const saveBaselinePath = argValue(args, "--save-baseline");
   const outputPath = argValue(args, "--output");
   const minScoreRaw = argValue(args, "--min-score");
   const minScore = minScoreRaw !== undefined ? Number(minScoreRaw) : undefined;
-  const target = args.find((a, i) => !a.startsWith("-") && !["--save-baseline", "--baseline", "--ignore-rules", "--output", "--fail-on", "--min-score", "--expr", "--pattern", "--token"].includes(args[i - 1] ?? "")) ?? ".";
+  const target = args.find((a, i) => !a.startsWith("-") && !["--save-baseline", "--baseline", "--ignore-rules", "--output", "--html", "--fail-on", "--min-score", "--expr", "--pattern", "--token"].includes(args[i - 1] ?? "")) ?? ".";
 
   const config = isDemo ? {} : loadToolConfig(process.cwd());
   const baselinePath = argValue(args, "--baseline") ?? config.baseline;
@@ -102,17 +108,26 @@ Usage:
     report = buildReport(filtered.findings, report.scannedFiles);
   }
 
+  if (htmlPath) {
+    const dest = path.resolve(htmlPath);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, renderHtml(report), "utf8");
+    console.log(`Wrote HTML security dashboard to ${htmlPath}`);
+  }
+
   const rendered = isSarif
     ? renderSarif(report)
     : isMarkdown
       ? renderMarkdown(report)
-      : isJson
-        ? JSON.stringify(report, null, 2)
-        : renderTerminal(report);
+      : isSummary
+        ? renderSummary(report)
+        : isJson
+          ? JSON.stringify(report, null, 2)
+          : renderTerminal(report);
 
   if (outputPath) {
     fs.writeFileSync(outputPath, rendered + "\n", "utf8");
-  } else if (!isQuiet || report.totalFindings > 0) {
+  } else if (!htmlPath && (!isQuiet || report.totalFindings > 0)) {
     console.log(rendered);
   }
 

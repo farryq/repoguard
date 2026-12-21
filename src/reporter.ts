@@ -48,7 +48,7 @@ export function renderSarif(report: AuditReport): string {
           tool: {
             driver: {
               name: "repoguard",
-              version: "0.1.0",
+              version: "0.6.0",
               informationUri: "https://github.com/farryq/repoguard",
             },
           },
@@ -90,4 +90,84 @@ export function renderMarkdown(report: AuditReport): string {
     header.push(`| **${f.severity.toUpperCase()}** | ${f.category} | \`${f.rule}\` | \`${f.file}:${f.line}\` | ${f.message.replace(/\|/g, "\\|")} | \`npx ${f.deepDiveCli}\` |`);
   }
   return header.join("\n");
+}
+
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+export function renderSummary(report: AuditReport): string {
+  return `repoguard: ${report.score}/100 (Grade ${report.grade}) | ${report.bySeverity.critical} critical, ${report.bySeverity.high} high, ${report.bySeverity.medium} medium, ${report.bySeverity.low} low | ${report.scannedFiles} file(s)`;
+}
+
+export function renderHtml(report: AuditReport, title = "repoguard Security Dashboard"): string {
+  const gradeColor =
+    report.grade === "A" ? "#22c55e" : report.grade === "B" ? "#84cc16" : report.grade === "C" ? "#eab308" : "#ef4444";
+  const sevColor: Record<Severity, string> = {
+    critical: "#ef4444",
+    high: "#f97316",
+    medium: "#eab308",
+    low: "#60a5fa",
+  };
+  const rows = report.findings
+    .map(
+      (f) => `<tr>
+        <td><span class="badge" style="background:${sevColor[f.severity]}22;color:${sevColor[f.severity]};border:1px solid ${sevColor[f.severity]}55">${f.severity.toUpperCase()}</span></td>
+        <td><code>${escapeHtml(f.rule)}</code></td>
+        <td>${escapeHtml(f.category)}</td>
+        <td><code>${escapeHtml(f.file)}:${f.line}</code></td>
+        <td>${escapeHtml(f.message)}<div class="fix">Fix: ${escapeHtml(f.fix)}</div></td>
+      </tr>`,
+    )
+    .join("\n");
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>${escapeHtml(title)}</title>
+<style>
+  body{margin:0;background:#0b0f17;color:#e2e8f0;font-family:ui-sans-serif,system-ui,-apple-system,sans-serif;padding:32px}
+  .wrap{max-width:1100px;margin:0 auto}
+  .hero{display:flex;justify-content:space-between;align-items:center;background:#111827;border:1px solid #1f2937;border-radius:14px;padding:24px;margin-bottom:20px}
+  .score{font-size:44px;font-weight:800;color:${gradeColor}}
+  .cards{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:20px}
+  .card{background:#111827;border:1px solid #1f2937;border-radius:10px;padding:14px;text-align:center}
+  .card .num{font-size:26px;font-weight:700}
+  table{width:100%;border-collapse:collapse;background:#111827;border:1px solid #1f2937;border-radius:12px;overflow:hidden}
+  th,td{text-align:left;padding:12px 14px;border-bottom:1px solid #1f2937;vertical-align:top;font-size:13px}
+  th{color:#94a3b8;font-weight:600;background:#0f172a}
+  code{background:#1e293b;padding:2px 6px;border-radius:5px;font-size:12px;color:#c4b5fd}
+  .badge{padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700}
+  .fix{color:#94a3b8;margin-top:4px;font-size:12px}
+  .empty{text-align:center;padding:36px;color:#22c55e;font-weight:600}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="hero">
+    <div>
+      <h1 style="margin:0 0 6px 0;font-size:22px">${escapeHtml(title)}</h1>
+      <div style="color:#94a3b8;font-size:13px">${report.scannedFiles} files scanned · ${report.totalFindings} finding(s)</div>
+    </div>
+    <div style="text-align:right">
+      <div class="score">${report.score}/100</div>
+      <div style="color:${gradeColor};font-weight:700">Grade ${report.grade}</div>
+    </div>
+  </div>
+  <div class="cards">
+    <div class="card"><div class="num" style="color:#ef4444">${report.bySeverity.critical}</div><div style="color:#94a3b8;font-size:12px">Critical</div></div>
+    <div class="card"><div class="num" style="color:#f97316">${report.bySeverity.high}</div><div style="color:#94a3b8;font-size:12px">High</div></div>
+    <div class="card"><div class="num" style="color:#eab308">${report.bySeverity.medium}</div><div style="color:#94a3b8;font-size:12px">Medium</div></div>
+    <div class="card"><div class="num" style="color:#60a5fa">${report.bySeverity.low}</div><div style="color:#94a3b8;font-size:12px">Low</div></div>
+  </div>
+  ${
+    report.findings.length === 0
+      ? `<div class="card empty">Clean repository — no security or DevSecOps issues detected.</div>`
+      : `<table><thead><tr><th>Severity</th><th>Rule</th><th>Category</th><th>Location</th><th>Finding</th></tr></thead><tbody>${rows}</tbody></table>`
+  }
+</div>
+</body>
+</html>`;
 }
